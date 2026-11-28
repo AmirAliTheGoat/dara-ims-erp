@@ -1,0 +1,1158 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Primitives & RBAC Helpers
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(emailKey) {
+      return emailKey is string && emailKey.size() >= 3 && emailKey.size() <= 180 && emailKey.matches('^[a-zA-Z0-9._%+\\-@]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isNonNegNum(val) {
+      return val is number && val >= 0;
+    }
+
+    function isBootstrappedCeo() {
+      return isSignedIn() && request.auth.token.email == 'morteza.bahari993@gmail.com';
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isBootstrappedCeo() || (hasUserDoc() && userProfile().isActive == true);
+    }
+
+    function hasRole(allowedRoles) {
+      return isBootstrappedCeo() || (hasUserDoc() && userProfile().isActive == true && userProfile().role in allowedRoles);
+    }
+
+    function isCeo() {
+      return isBootstrappedCeo() || (hasUserDoc() && userProfile().isActive == true && userProfile().role == 'ceo');
+    }
+
+    function isFinanceOrCeo() {
+      return hasRole(['ceo', 'finance_manager']);
+    }
+
+    function isValidRole(role) {
+      return role in [
+        'ceo',
+        'finance_manager',
+        'production_lead',
+        'sales_lead',
+        'orders_lead',
+        'procurement_lead',
+        'raw_warehouse',
+        'fg_warehouse',
+        'qc_lead',
+        'technical_transport'
+      ];
+    }
+
+    function isBoundedList(val, maxLen) {
+      return val is list && val.size() <= maxLen;
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // ---------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'department', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'role', 'department', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isStr(data.email, 3, 180)
+        && isStr(data.fullName, 1, 120)
+        && isValidRole(data.role)
+        && isStr(data.department, 1, 80)
+        && data.isActive is bool
+        && isOptStr(data, 'createdBy', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoleInvite(data) {
+      return data.keys().hasAll(['email', 'fullName', 'role', 'department', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'fullName', 'role', 'department', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && isStr(data.email, 3, 180)
+        && isStr(data.fullName, 1, 120)
+        && isValidRole(data.role)
+        && isStr(data.department, 1, 80)
+        && data.isActive is bool
+        && isStr(data.createdBy, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'code', 'name', 'group', 'packWeightGrams', 'packagingType',
+          'standardYieldKg', 'standardWastePct', 'sellingPriceRial',
+          'activeBomVersion', 'bomItems', 'isActive', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'name', 'group', 'packWeightGrams', 'packagingType',
+          'standardYieldKg', 'standardWastePct', 'sellingPriceRial',
+          'activeBomVersion', 'bomItems', 'isActive', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.code, 3, 32)
+        && isStr(data.name, 1, 140)
+        && isStr(data.group, 1, 80)
+        && isNonNegNum(data.packWeightGrams)
+        && isStr(data.packagingType, 1, 80)
+        && isNonNegNum(data.standardYieldKg)
+        && isNonNegNum(data.standardWastePct)
+        && isNonNegNum(data.sellingPriceRial)
+        && data.activeBomVersion is number && data.activeBomVersion >= 1
+        && isBoundedList(data.bomItems, 30)
+        && data.isActive is bool
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBomVersion(data) {
+      return data.keys().hasAll([
+          'productId', 'productCode', 'productName', 'versionNumber',
+          'effectiveJalaliDate', 'items', 'isActive', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'productId', 'productCode', 'productName', 'versionNumber',
+          'effectiveJalaliDate', 'items', 'notes', 'isActive', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt'
+        ])
+        && isValidId(data.productId)
+        && isStr(data.productCode, 3, 32)
+        && isStr(data.productName, 1, 140)
+        && data.versionNumber is number && data.versionNumber >= 1
+        && isStr(data.effectiveJalaliDate, 8, 16)
+        && isBoundedList(data.items, 30)
+        && isOptStr(data, 'notes', 500)
+        && data.isActive is bool
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProductCosting(data) {
+      return data.keys().hasAll([
+          'productId', 'productCode', 'productName',
+          'rawMaterialCostPerKg', 'additivesCostPerKg', 'packagingCostPerPack',
+          'directLaborCostPerKg', 'energyCostPerKg', 'overheadCostPerKg',
+          'wasteCostPerKg', 'transportCostPerKg', 'standardCostPerKg',
+          'standardCostPerPack', 'actualCostPerKg', 'suggestedSellingPriceRial',
+          'sellingPriceRial', 'grossProfitPerKg', 'profitMarginPct',
+          'isTestData', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'productId', 'productCode', 'productName',
+          'rawMaterialCostPerKg', 'additivesCostPerKg', 'packagingCostPerPack',
+          'directLaborCostPerKg', 'energyCostPerKg', 'overheadCostPerKg',
+          'wasteCostPerKg', 'transportCostPerKg', 'standardCostPerKg',
+          'standardCostPerPack', 'actualCostPerKg', 'suggestedSellingPriceRial',
+          'sellingPriceRial', 'grossProfitPerKg', 'profitMarginPct',
+          'isTestData', 'updatedBy', 'updatedAt'
+        ])
+        && isValidId(data.productId)
+        && isStr(data.productCode, 3, 32)
+        && isStr(data.productName, 1, 140)
+        && isNonNegNum(data.rawMaterialCostPerKg)
+        && isNonNegNum(data.additivesCostPerKg)
+        && isNonNegNum(data.packagingCostPerPack)
+        && isNonNegNum(data.directLaborCostPerKg)
+        && isNonNegNum(data.energyCostPerKg)
+        && isNonNegNum(data.overheadCostPerKg)
+        && isNonNegNum(data.wasteCostPerKg)
+        && isNonNegNum(data.transportCostPerKg)
+        && isNonNegNum(data.standardCostPerKg)
+        && isNonNegNum(data.standardCostPerPack)
+        && isNonNegNum(data.actualCostPerKg)
+        && isNonNegNum(data.suggestedSellingPriceRial)
+        && isNonNegNum(data.sellingPriceRial)
+        && data.grossProfitPerKg is number
+        && data.profitMarginPct is number
+        && data.isTestData is bool
+        && isStr(data.updatedBy, 1, 128)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRawMaterial(data) {
+      return data.keys().hasAll([
+          'code', 'name', 'category', 'unit', 'currentQty', 'minQty',
+          'maxQty', 'reorderPoint', 'weightedAvgCostRial', 'totalValueRial',
+          'isTestData', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'name', 'category', 'unit', 'currentQty', 'minQty',
+          'maxQty', 'reorderPoint', 'weightedAvgCostRial', 'totalValueRial',
+          'supplierId', 'supplierName', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.code, 2, 32)
+        && isStr(data.name, 1, 140)
+        && data.category in ['meat', 'additives', 'spices', 'oil', 'packaging', 'carton', 'label', 'other']
+        && data.unit in ['kg', 'pack', 'unit', 'liter']
+        && isNonNegNum(data.currentQty)
+        && isNonNegNum(data.minQty)
+        && isNonNegNum(data.maxQty)
+        && isNonNegNum(data.reorderPoint)
+        && isNonNegNum(data.weightedAvgCostRial)
+        && isNonNegNum(data.totalValueRial)
+        && isOptStr(data, 'supplierId', 128)
+        && isOptStr(data, 'supplierName', 140)
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRawMaterialLot(data) {
+      return data.keys().hasAll([
+          'rawMaterialId', 'rawMaterialCode', 'rawMaterialName', 'batchNumber',
+          'entryJalaliDate', 'expiryJalaliDate', 'initialQty', 'remainingQty',
+          'unitCostRial', 'qcStatus', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'rawMaterialId', 'rawMaterialCode', 'rawMaterialName', 'batchNumber',
+          'supplierId', 'supplierName', 'entryJalaliDate', 'expiryJalaliDate',
+          'initialQty', 'remainingQty', 'unitCostRial', 'qcStatus', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.rawMaterialId)
+        && isStr(data.rawMaterialCode, 2, 32)
+        && isStr(data.rawMaterialName, 1, 140)
+        && isStr(data.batchNumber, 2, 64)
+        && isOptStr(data, 'supplierId', 128)
+        && isOptStr(data, 'supplierName', 140)
+        && isStr(data.entryJalaliDate, 8, 16)
+        && isStr(data.expiryJalaliDate, 8, 16)
+        && isNonNegNum(data.initialQty)
+        && isNonNegNum(data.remainingQty)
+        && isNonNegNum(data.unitCostRial)
+        && data.qcStatus in ['pending', 'approved', 'rejected']
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFinishedGoodsLot(data) {
+      return data.keys().hasAll([
+          'productId', 'productCode', 'productName', 'batchNumber',
+          'productionBatchId', 'productionJalaliDate', 'expiryJalaliDate',
+          'initialKg', 'remainingKg', 'initialPacks', 'remainingPacks',
+          'qcStatus', 'status', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'productId', 'productCode', 'productName', 'batchNumber',
+          'productionBatchId', 'productionJalaliDate', 'expiryJalaliDate',
+          'initialKg', 'remainingKg', 'initialPacks', 'remainingPacks',
+          'qcStatus', 'status', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.productId)
+        && isStr(data.productCode, 2, 32)
+        && isStr(data.productName, 1, 140)
+        && isStr(data.batchNumber, 2, 64)
+        && isStr(data.productionBatchId, 1, 128)
+        && isStr(data.productionJalaliDate, 8, 16)
+        && isStr(data.expiryJalaliDate, 8, 16)
+        && isNonNegNum(data.initialKg)
+        && isNonNegNum(data.remainingKg)
+        && isNonNegNum(data.initialPacks)
+        && isNonNegNum(data.remainingPacks)
+        && data.qcStatus in ['pending', 'approved', 'rejected']
+        && data.status in ['active', 'depleted', 'quarantined', 'disposed']
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryMovement(data) {
+      return data.keys().hasAll([
+          'warehouseType', 'itemId', 'itemCode', 'itemName', 'batchNumber',
+          'movementType', 'qtyDelta', 'unit', 'jalaliDate', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'warehouseType', 'itemId', 'itemCode', 'itemName', 'lotId',
+          'batchNumber', 'movementType', 'qtyDelta', 'unit', 'unitCostRial',
+          'totalCostRial', 'referenceType', 'referenceCode', 'jalaliDate',
+          'notes', 'isTestData', 'createdBy', 'createdByName', 'createdAt'
+        ])
+        && data.warehouseType in ['raw', 'finished']
+        && isStr(data.itemId, 1, 128)
+        && isStr(data.itemCode, 2, 32)
+        && isStr(data.itemName, 1, 140)
+        && isOptStr(data, 'lotId', 128)
+        && isStr(data.batchNumber, 1, 64)
+        && data.movementType in ['receipt', 'consumption', 'production_in', 'sales_dispatch', 'return_in', 'return_out', 'waste', 'disposal']
+        && data.qtyDelta is number
+        && isStr(data.unit, 1, 20)
+        && (!('unitCostRial' in data) || isNonNegNum(data.unitCostRial))
+        && (!('totalCostRial' in data) || isNonNegNum(data.totalCostRial))
+        && isOptStr(data, 'referenceType', 40)
+        && isOptStr(data, 'referenceCode', 64)
+        && isStr(data.jalaliDate, 8, 16)
+        && isOptStr(data, 'notes', 400)
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProductionBatch(data) {
+      return data.keys().hasAll([
+          'batchNumber', 'jalaliDate', 'productId', 'productCode', 'productName',
+          'productGroup', 'bomVersionNumber', 'plannedKg', 'actualKg',
+          'plannedPacks', 'actualPacks', 'wasteKg', 'nonConformingKg',
+          'downtimeMinutes', 'workersCount', 'efficiencyPct', 'status',
+          'qcStatus', 'consumedMaterials', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'batchNumber', 'jalaliDate', 'productId', 'productCode', 'productName',
+          'productGroup', 'bomVersionNumber', 'orderId', 'orderCode',
+          'plannedKg', 'actualKg', 'plannedPacks', 'actualPacks', 'wasteKg',
+          'nonConformingKg', 'downtimeMinutes', 'downtimeReason', 'workersCount',
+          'efficiencyPct', 'status', 'qcStatus', 'consumedMaterials', 'notes',
+          'isTestData', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.batchNumber, 3, 64)
+        && isStr(data.jalaliDate, 8, 16)
+        && isValidId(data.productId)
+        && isStr(data.productCode, 2, 32)
+        && isStr(data.productName, 1, 140)
+        && isStr(data.productGroup, 1, 80)
+        && data.bomVersionNumber is number && data.bomVersionNumber >= 1
+        && isOptStr(data, 'orderId', 128)
+        && isOptStr(data, 'orderCode', 64)
+        && isNonNegNum(data.plannedKg)
+        && isNonNegNum(data.actualKg)
+        && isNonNegNum(data.plannedPacks)
+        && isNonNegNum(data.actualPacks)
+        && isNonNegNum(data.wasteKg)
+        && isNonNegNum(data.nonConformingKg)
+        && isNonNegNum(data.downtimeMinutes)
+        && isOptStr(data, 'downtimeReason', 240)
+        && isNonNegNum(data.workersCount)
+        && isNonNegNum(data.efficiencyPct)
+        && data.status in ['planned', 'in_progress', 'qc_pending', 'approved', 'rejected']
+        && data.qcStatus in ['pending', 'approved', 'rejected']
+        && isBoundedList(data.consumedMaterials, 30)
+        && isOptStr(data, 'notes', 500)
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQcInspection(data) {
+      return data.keys().hasAll([
+          'inspectionCode', 'stage', 'jalaliDate', 'targetType', 'targetId',
+          'batchNumber', 'itemName', 'sampleCode', 'tests', 'overallResult',
+          'isTestData', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'inspectionCode', 'stage', 'jalaliDate', 'targetType', 'targetId',
+          'batchNumber', 'itemName', 'sampleCode', 'tests', 'overallResult',
+          'nonConformityDesc', 'correctiveAction', 'preventiveAction',
+          'isTestData', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.inspectionCode, 3, 64)
+        && data.stage in ['incoming_raw', 'in_process', 'finished_goods']
+        && isStr(data.jalaliDate, 8, 16)
+        && data.targetType in ['raw_lot', 'production_batch', 'fg_lot']
+        && isStr(data.targetId, 1, 128)
+        && isStr(data.batchNumber, 2, 64)
+        && isStr(data.itemName, 1, 140)
+        && isStr(data.sampleCode, 1, 64)
+        && isBoundedList(data.tests, 20)
+        && data.overallResult in ['approved', 'rejected', 'conditional']
+        && isOptStr(data, 'nonConformityDesc', 500)
+        && isOptStr(data, 'correctiveAction', 500)
+        && isOptStr(data, 'preventiveAction', 500)
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll([
+          'code', 'name', 'phone', 'creditLimitRial', 'balanceRial',
+          'isActive', 'isTestData', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'name', 'contactName', 'phone', 'address', 'city',
+          'creditLimitRial', 'balanceRial', 'isActive', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.code, 2, 32)
+        && isStr(data.name, 1, 140)
+        && isOptStr(data, 'contactName', 120)
+        && isStr(data.phone, 3, 40)
+        && isOptStr(data, 'address', 300)
+        && isOptStr(data, 'city', 80)
+        && isNonNegNum(data.creditLimitRial)
+        && data.balanceRial is number
+        && data.isActive is bool
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSalesOrder(data) {
+      return data.keys().hasAll([
+          'orderCode', 'jalaliDate', 'expectedDeliveryJalaliDate', 'customerId',
+          'customerName', 'items', 'totalAmountRial', 'status', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderCode', 'jalaliDate', 'expectedDeliveryJalaliDate',
+          'actualDeliveryJalaliDate', 'customerId', 'customerName', 'items',
+          'totalAmountRial', 'status', 'delayReason', 'cancelReason',
+          'productionBatchId', 'notes', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.orderCode, 3, 64)
+        && isStr(data.jalaliDate, 8, 16)
+        && isStr(data.expectedDeliveryJalaliDate, 8, 16)
+        && isOptStr(data, 'actualDeliveryJalaliDate', 16)
+        && isValidId(data.customerId)
+        && isStr(data.customerName, 1, 140)
+        && isBoundedList(data.items, 30)
+        && isNonNegNum(data.totalAmountRial)
+        && data.status in ['registered', 'confirmed', 'awaiting_production', 'in_production', 'ready_for_delivery', 'dispatched', 'delivered', 'cancelled']
+        && isOptStr(data, 'delayReason', 300)
+        && isOptStr(data, 'cancelReason', 300)
+        && isOptStr(data, 'productionBatchId', 128)
+        && isOptStr(data, 'notes', 400)
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSalesInvoice(data) {
+      return data.keys().hasAll([
+          'invoiceNumber', 'jalaliDate', 'dueJalaliDate', 'customerId',
+          'customerName', 'paymentType', 'items', 'subtotalRial', 'discountRial',
+          'returnAmountRial', 'netTotalRial', 'paidAmountRial', 'remainingRial',
+          'commissionPct', 'commissionRial', 'status', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'invoiceNumber', 'jalaliDate', 'dueJalaliDate', 'orderId', 'orderCode',
+          'customerId', 'customerName', 'paymentType', 'items', 'subtotalRial',
+          'discountRial', 'returnAmountRial', 'netTotalRial', 'paidAmountRial',
+          'remainingRial', 'salespersonName', 'commissionPct', 'commissionRial',
+          'status', 'isTestData', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.invoiceNumber, 3, 64)
+        && isStr(data.jalaliDate, 8, 16)
+        && isStr(data.dueJalaliDate, 8, 16)
+        && isOptStr(data, 'orderId', 128)
+        && isOptStr(data, 'orderCode', 64)
+        && isValidId(data.customerId)
+        && isStr(data.customerName, 1, 140)
+        && data.paymentType in ['cash', 'credit']
+        && isBoundedList(data.items, 30)
+        && isNonNegNum(data.subtotalRial)
+        && isNonNegNum(data.discountRial)
+        && isNonNegNum(data.returnAmountRial)
+        && isNonNegNum(data.netTotalRial)
+        && isNonNegNum(data.paidAmountRial)
+        && isNonNegNum(data.remainingRial)
+        && isOptStr(data, 'salespersonName', 120)
+        && isNonNegNum(data.commissionPct)
+        && isNonNegNum(data.commissionRial)
+        && data.status in ['open', 'partial', 'paid', 'returned']
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll([
+          'code', 'name', 'phone', 'category', 'ratingQuality', 'ratingDelivery',
+          'avgDelayDays', 'balancePayableRial', 'isActive', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'name', 'contactName', 'phone', 'address', 'category',
+          'ratingQuality', 'ratingDelivery', 'avgDelayDays', 'balancePayableRial',
+          'isActive', 'isTestData', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.code, 2, 32)
+        && isStr(data.name, 1, 140)
+        && isOptStr(data, 'contactName', 120)
+        && isStr(data.phone, 3, 40)
+        && isOptStr(data, 'address', 300)
+        && isStr(data.category, 1, 80)
+        && isNonNegNum(data.ratingQuality) && data.ratingQuality <= 5
+        && isNonNegNum(data.ratingDelivery) && data.ratingDelivery <= 5
+        && isNonNegNum(data.avgDelayDays)
+        && data.balancePayableRial is number
+        && data.isActive is bool
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseOrder(data) {
+      return data.keys().hasAll([
+          'poNumber', 'jalaliDate', 'expectedJalaliDate', 'supplierId',
+          'supplierName', 'paymentTerms', 'items', 'totalAmountRial',
+          'paidAmountRial', 'status', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'poNumber', 'jalaliDate', 'expectedJalaliDate', 'receivedJalaliDate',
+          'supplierId', 'supplierName', 'paymentTerms', 'items', 'totalAmountRial',
+          'paidAmountRial', 'status', 'qualityScore', 'delayDays', 'notes',
+          'isTestData', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.poNumber, 3, 64)
+        && isStr(data.jalaliDate, 8, 16)
+        && isStr(data.expectedJalaliDate, 8, 16)
+        && isOptStr(data, 'receivedJalaliDate', 16)
+        && isValidId(data.supplierId)
+        && isStr(data.supplierName, 1, 140)
+        && isStr(data.paymentTerms, 1, 120)
+        && isBoundedList(data.items, 30)
+        && isNonNegNum(data.totalAmountRial)
+        && isNonNegNum(data.paidAmountRial)
+        && data.status in ['requested', 'ordered', 'received', 'invoiced', 'cancelled']
+        && (!('qualityScore' in data) || (isNonNegNum(data.qualityScore) && data.qualityScore <= 5))
+        && (!('delayDays' in data) || isNonNegNum(data.delayDays))
+        && isOptStr(data, 'notes', 400)
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFinancialAccount(data) {
+      return data.keys().hasAll([
+          'code', 'name', 'accountType', 'balanceRial', 'isActive',
+          'isTestData', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'name', 'accountType', 'bankName', 'accountNumber',
+          'balanceRial', 'isActive', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.code, 2, 32)
+        && isStr(data.name, 1, 140)
+        && data.accountType in ['bank', 'cash']
+        && isOptStr(data, 'bankName', 100)
+        && isOptStr(data, 'accountNumber', 64)
+        && data.balanceRial is number
+        && data.isActive is bool
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFinancialTransaction(data) {
+      return data.keys().hasAll([
+          'docNumber', 'jalaliDate', 'txType', 'category', 'costNature',
+          'department', 'costCenter', 'accountId', 'accountName', 'amountRial',
+          'description', 'isTestData', 'createdBy', 'createdByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'docNumber', 'jalaliDate', 'txType', 'category', 'costNature',
+          'department', 'costCenter', 'accountId', 'accountName', 'amountRial',
+          'counterpartyName', 'referenceCode', 'description', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt'
+        ])
+        && isStr(data.docNumber, 3, 64)
+        && isStr(data.jalaliDate, 8, 16)
+        && data.txType in ['receipt', 'payment', 'expense', 'transfer']
+        && data.category in ['sales_revenue', 'raw_material_purchase', 'production_expense', 'admin_expense', 'transport_expense', 'maintenance_expense', 'payroll', 'energy', 'overhead', 'other']
+        && data.costNature in ['direct', 'indirect', 'revenue', 'neutral']
+        && isStr(data.department, 1, 80)
+        && isStr(data.costCenter, 1, 80)
+        && isStr(data.accountId, 1, 128)
+        && isStr(data.accountName, 1, 140)
+        && isNonNegNum(data.amountRial)
+        && isOptStr(data, 'counterpartyName', 140)
+        && isOptStr(data, 'referenceCode', 64)
+        && isStr(data.description, 1, 400)
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCheque(data) {
+      return data.keys().hasAll([
+          'serialNumber', 'chequeType', 'counterpartyName', 'bankName',
+          'amountRial', 'issueJalaliDate', 'dueJalaliDate', 'status',
+          'isTestData', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'serialNumber', 'chequeType', 'counterpartyName', 'bankName',
+          'amountRial', 'issueJalaliDate', 'dueJalaliDate', 'status',
+          'referenceCode', 'notes', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.serialNumber, 3, 64)
+        && data.chequeType in ['receivable', 'payable']
+        && isStr(data.counterpartyName, 1, 140)
+        && isStr(data.bankName, 1, 100)
+        && isNonNegNum(data.amountRial)
+        && isStr(data.issueJalaliDate, 8, 16)
+        && isStr(data.dueJalaliDate, 8, 16)
+        && data.status in ['pending', 'cleared', 'bounced', 'cancelled']
+        && isOptStr(data, 'referenceCode', 64)
+        && isOptStr(data, 'notes', 300)
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUnitBudget(data) {
+      return data.keys().hasAll([
+          'jalaliMonth', 'department', 'productionTargetKg', 'salesTargetRial',
+          'expenseCapRial', 'maxWastePct', 'targetEfficiencyPct',
+          'collectionsTargetRial', 'maxDowntimeMinutes', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'jalaliMonth', 'department', 'productionTargetKg', 'salesTargetRial',
+          'expenseCapRial', 'maxWastePct', 'targetEfficiencyPct',
+          'collectionsTargetRial', 'maxDowntimeMinutes', 'notes', 'isTestData',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isStr(data.jalaliMonth, 6, 12)
+        && isStr(data.department, 1, 80)
+        && isNonNegNum(data.productionTargetKg)
+        && isNonNegNum(data.salesTargetRial)
+        && isNonNegNum(data.expenseCapRial)
+        && isNonNegNum(data.maxWastePct)
+        && isNonNegNum(data.targetEfficiencyPct)
+        && isNonNegNum(data.collectionsTargetRial)
+        && isNonNegNum(data.maxDowntimeMinutes)
+        && isOptStr(data, 'notes', 300)
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && isStr(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAlert(data) {
+      return data.keys().hasAll([
+          'severity', 'category', 'title', 'message', 'department',
+          'jalaliDate', 'status', 'referenceModule', 'isTestData',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'severity', 'category', 'title', 'message', 'department',
+          'jalaliDate', 'status', 'referenceModule', 'referenceId',
+          'isTestData', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.severity in ['critical', 'warning', 'info']
+        && isStr(data.category, 1, 64)
+        && isStr(data.title, 1, 160)
+        && isStr(data.message, 1, 500)
+        && isStr(data.department, 1, 80)
+        && isStr(data.jalaliDate, 8, 16)
+        && data.status in ['open', 'acknowledged', 'resolved']
+        && isStr(data.referenceModule, 1, 64)
+        && isOptStr(data, 'referenceId', 128)
+        && data.isTestData is bool
+        && isStr(data.createdBy, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'actorUid', 'actorName', 'actorRole', 'action', 'entityCollection',
+          'entityId', 'entityLabel', 'summary', 'jalaliDate', 'isTestData', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'actorUid', 'actorName', 'actorRole', 'action', 'entityCollection',
+          'entityId', 'entityLabel', 'summary', 'jalaliDate', 'isTestData', 'createdAt'
+        ])
+        && data.actorUid == request.auth.uid
+        && isStr(data.actorName, 1, 120)
+        && isValidRole(data.actorRole)
+        && data.action in ['create', 'update', 'status_change', 'delete', 'sandbox_seed', 'sandbox_purge']
+        && isStr(data.entityCollection, 1, 64)
+        && isStr(data.entityId, 1, 128)
+        && isStr(data.entityLabel, 1, 180)
+        && isStr(data.summary, 1, 500)
+        && isStr(data.jalaliDate, 8, 16)
+        && data.isTestData is bool
+        && data.createdAt == request.time;
+    }
+
+    // ---------------------------------------------------------
+    // 1. Users & Role Invitations (PII Isolated, Zero Self-Escalation)
+    // ---------------------------------------------------------
+    match /role_invites/{email} {
+      allow get: if isSignedIn() && isValidEmailKey(email) && (request.auth.token.email == email || isCeo());
+      allow list: if isCeo();
+      allow create: if isCeo() && isValidEmailKey(email) && isValidRoleInvite(incoming())
+        && incoming().email == email
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isCeo() && isValidEmailKey(email) && isValidRoleInvite(incoming())
+        && incoming().email == existing().email
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'department', 'isActive', 'updatedAt']);
+      allow delete: if isCeo() && isValidEmailKey(email);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isCeo());
+      allow list: if isCeo();
+      allow create: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (
+          isCeo() ||
+          (request.auth.uid == userId && incoming().uid == request.auth.uid && incoming().role == 'ceo' && incoming().isActive == true && isBootstrappedCeo()) ||
+          (
+            request.auth.uid == userId
+            && incoming().uid == request.auth.uid
+            && incoming().email == request.auth.token.email
+            && exists(/databases/$(database)/documents/role_invites/$(request.auth.token.email))
+            && incoming().role == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email)).data.role
+            && incoming().department == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email)).data.department
+            && incoming().isActive == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email)).data.isActive
+          )
+        );
+      allow update: if isCeo() && isValidId(userId) && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'department', 'isActive', 'email', 'updatedAt']);
+      allow delete: if isCeo() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // ---------------------------------------------------------
+    // 2. Operational Products & Versioned BOMs
+    // ---------------------------------------------------------
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isActiveUser();
+      allow list: if isActiveUser();
+      allow create: if isValidId(productId) && isValidProduct(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'finance_manager', 'production_lead']);
+      allow update: if isValidId(productId) && isValidProduct(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isCeo() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'group', 'packWeightGrams', 'packagingType', 'standardYieldKg', 'standardWastePct', 'sellingPriceRial', 'activeBomVersion', 'bomItems', 'isActive', 'updatedAt'])) ||
+          (hasRole(['finance_manager']) && incoming().diff(existing()).affectedKeys().hasOnly(['sellingPriceRial', 'updatedAt'])) ||
+          (hasRole(['production_lead']) && incoming().diff(existing()).affectedKeys().hasOnly(['standardYieldKg', 'standardWastePct', 'activeBomVersion', 'bomItems', 'updatedAt']))
+        );
+      allow delete: if isCeo() && isValidId(productId);
+    }
+
+    match /bom_versions/{bomId} {
+      allow get: if isValidId(bomId) && hasRole(['ceo', 'finance_manager', 'production_lead', 'qc_lead', 'raw_warehouse']);
+      allow list: if hasRole(['ceo', 'finance_manager', 'production_lead', 'qc_lead', 'raw_warehouse']);
+      allow create: if isValidId(bomId) && isValidBomVersion(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && hasRole(['ceo', 'production_lead', 'finance_manager']);
+      allow update: if isValidId(bomId) && isValidBomVersion(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && hasRole(['ceo', 'production_lead'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'notes']);
+      allow delete: if isCeo() && isValidId(bomId);
+    }
+
+    // ---------------------------------------------------------
+    // 3. CONFIDENTIAL: Product Costing & Profit Margins
+    // ---------------------------------------------------------
+    match /product_costing/{productId} {
+      allow get: if isValidId(productId) && isFinanceOrCeo();
+      allow list: if isFinanceOrCeo();
+      allow create: if isValidId(productId) && isValidProductCosting(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isFinanceOrCeo();
+      allow update: if isValidId(productId) && isValidProductCosting(incoming())
+        && incoming().productId == existing().productId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isFinanceOrCeo()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'productName', 'rawMaterialCostPerKg', 'additivesCostPerKg', 'packagingCostPerPack',
+          'directLaborCostPerKg', 'energyCostPerKg', 'overheadCostPerKg', 'wasteCostPerKg',
+          'transportCostPerKg', 'standardCostPerKg', 'standardCostPerPack', 'actualCostPerKg',
+          'suggestedSellingPriceRial', 'sellingPriceRial', 'grossProfitPerKg', 'profitMarginPct',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isCeo() && isValidId(productId);
+    }
+
+    // ---------------------------------------------------------
+    // 4. Raw Materials & Lot Expiry Ledger
+    // ---------------------------------------------------------
+    match /raw_materials/{materialId} {
+      allow get: if isValidId(materialId) && hasRole(['ceo', 'finance_manager', 'raw_warehouse', 'procurement_lead', 'production_lead', 'qc_lead']);
+      allow list: if hasRole(['ceo', 'finance_manager', 'raw_warehouse', 'procurement_lead', 'production_lead', 'qc_lead']);
+      allow create: if isValidId(materialId) && isValidRawMaterial(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'raw_warehouse', 'procurement_lead', 'finance_manager']);
+      allow update: if isValidId(materialId) && isValidRawMaterial(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (hasRole(['ceo', 'raw_warehouse', 'procurement_lead', 'finance_manager']) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'unit', 'currentQty', 'minQty', 'maxQty', 'reorderPoint',
+            'weightedAvgCostRial', 'totalValueRial', 'supplierId', 'supplierName', 'updatedAt'
+          ])) ||
+          (hasRole(['production_lead']) && incoming().diff(existing()).affectedKeys().hasOnly(['currentQty', 'totalValueRial', 'updatedAt']))
+        );
+      allow delete: if isCeo() && isValidId(materialId);
+    }
+
+    match /raw_material_lots/{lotId} {
+      allow get: if isValidId(lotId) && hasRole(['ceo', 'finance_manager', 'raw_warehouse', 'procurement_lead', 'production_lead', 'qc_lead']);
+      allow list: if hasRole(['ceo', 'finance_manager', 'raw_warehouse', 'procurement_lead', 'production_lead', 'qc_lead']);
+      allow create: if isValidId(lotId) && isValidRawMaterialLot(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'raw_warehouse', 'procurement_lead']);
+      allow update: if isValidId(lotId) && isValidRawMaterialLot(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (hasRole(['ceo', 'raw_warehouse', 'production_lead']) && incoming().diff(existing()).affectedKeys().hasOnly(['remainingQty', 'updatedAt'])) ||
+          (hasRole(['ceo', 'qc_lead']) && incoming().diff(existing()).affectedKeys().hasOnly(['qcStatus', 'updatedAt']))
+        );
+      allow delete: if isCeo() && isValidId(lotId);
+    }
+
+    // ---------------------------------------------------------
+    // 5. Finished Goods Lots & Movements
+    // ---------------------------------------------------------
+    match /finished_goods_lots/{lotId} {
+      allow get: if isValidId(lotId) && hasRole(['ceo', 'finance_manager', 'fg_warehouse', 'production_lead', 'qc_lead', 'orders_lead', 'sales_lead']);
+      allow list: if hasRole(['ceo', 'finance_manager', 'fg_warehouse', 'production_lead', 'qc_lead', 'orders_lead', 'sales_lead']);
+      allow create: if isValidId(lotId) && isValidFinishedGoodsLot(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'fg_warehouse', 'production_lead']);
+      allow update: if isValidId(lotId) && isValidFinishedGoodsLot(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (hasRole(['ceo', 'fg_warehouse', 'orders_lead', 'sales_lead']) && incoming().diff(existing()).affectedKeys().hasOnly(['remainingKg', 'remainingPacks', 'status', 'updatedAt'])) ||
+          (hasRole(['ceo', 'qc_lead']) && incoming().diff(existing()).affectedKeys().hasOnly(['qcStatus', 'status', 'updatedAt']))
+        );
+      allow delete: if isCeo() && isValidId(lotId);
+    }
+
+    match /inventory_movements/{movementId} {
+      allow get: if isValidId(movementId) && hasRole(['ceo', 'finance_manager', 'raw_warehouse', 'fg_warehouse', 'production_lead', 'procurement_lead', 'sales_lead', 'orders_lead']);
+      allow list: if hasRole(['ceo', 'finance_manager', 'raw_warehouse', 'fg_warehouse', 'production_lead', 'procurement_lead', 'sales_lead', 'orders_lead']);
+      allow create: if isValidId(movementId) && isValidInventoryMovement(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && hasRole(['ceo', 'raw_warehouse', 'fg_warehouse', 'production_lead', 'procurement_lead', 'sales_lead', 'orders_lead']);
+      allow update: if false;
+      allow delete: if isCeo() && isValidId(movementId) && existing().isTestData == true;
+    }
+
+    // ---------------------------------------------------------
+    // 6. Production Batches & QC Lab
+    // ---------------------------------------------------------
+    match /production_batches/{batchId} {
+      allow get: if isValidId(batchId) && hasRole(['ceo', 'finance_manager', 'production_lead', 'qc_lead', 'fg_warehouse', 'orders_lead']);
+      allow list: if hasRole(['ceo', 'finance_manager', 'production_lead', 'qc_lead', 'fg_warehouse', 'orders_lead']);
+      allow create: if isValidId(batchId) && isValidProductionBatch(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'production_lead']);
+      allow update: if isValidId(batchId) && isValidProductionBatch(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (hasRole(['ceo', 'production_lead']) && incoming().diff(existing()).affectedKeys().hasOnly(['actualKg', 'actualPacks', 'wasteKg', 'nonConformingKg', 'downtimeMinutes', 'downtimeReason', 'workersCount', 'efficiencyPct', 'status', 'consumedMaterials', 'notes', 'updatedAt'])) ||
+          (hasRole(['ceo', 'qc_lead']) && incoming().diff(existing()).affectedKeys().hasOnly(['qcStatus', 'status', 'notes', 'updatedAt']))
+        );
+      allow delete: if isCeo() && isValidId(batchId);
+    }
+
+    match /qc_inspections/{inspectionId} {
+      allow get: if isValidId(inspectionId) && hasRole(['ceo', 'qc_lead', 'production_lead', 'raw_warehouse', 'fg_warehouse']);
+      allow list: if hasRole(['ceo', 'qc_lead', 'production_lead', 'raw_warehouse', 'fg_warehouse']);
+      allow create: if isValidId(inspectionId) && isValidQcInspection(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'qc_lead']);
+      allow update: if isValidId(inspectionId) && isValidQcInspection(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'qc_lead'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['tests', 'overallResult', 'nonConformityDesc', 'correctiveAction', 'preventiveAction', 'updatedAt']);
+      allow delete: if isCeo() && isValidId(inspectionId);
+    }
+
+    // ---------------------------------------------------------
+    // 7. Commercial: Customers, Orders, Sales Invoices (Blocked from Production!)
+    // ---------------------------------------------------------
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && hasRole(['ceo', 'finance_manager', 'sales_lead', 'orders_lead']);
+      allow list: if hasRole(['ceo', 'finance_manager', 'sales_lead', 'orders_lead']);
+      allow create: if isValidId(customerId) && isValidCustomer(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'sales_lead', 'finance_manager']);
+      allow update: if isValidId(customerId) && isValidCustomer(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'sales_lead', 'finance_manager'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactName', 'phone', 'address', 'city', 'creditLimitRial', 'balanceRial', 'isActive', 'updatedAt']);
+      allow delete: if isCeo() && isValidId(customerId);
+    }
+
+    match /sales_orders/{orderId} {
+      allow get: if isValidId(orderId) && hasRole(['ceo', 'finance_manager', 'orders_lead', 'sales_lead', 'production_lead', 'fg_warehouse']);
+      allow list: if hasRole(['ceo', 'finance_manager', 'orders_lead', 'sales_lead', 'production_lead', 'fg_warehouse']);
+      allow create: if isValidId(orderId) && isValidSalesOrder(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'orders_lead', 'sales_lead']);
+      allow update: if isValidId(orderId) && isValidSalesOrder(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isCeo() || (existing().status != 'delivered' && existing().status != 'cancelled'))
+        && (
+          (hasRole(['ceo', 'orders_lead', 'sales_lead']) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'expectedDeliveryJalaliDate', 'actualDeliveryJalaliDate', 'delayReason', 'cancelReason', 'productionBatchId', 'notes', 'updatedAt'])) ||
+          (hasRole(['production_lead', 'fg_warehouse']) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'productionBatchId', 'notes', 'updatedAt']))
+        );
+      allow delete: if isCeo() && isValidId(orderId);
+    }
+
+    match /sales_invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && hasRole(['ceo', 'finance_manager', 'sales_lead']);
+      allow list: if hasRole(['ceo', 'finance_manager', 'sales_lead']);
+      allow create: if isValidId(invoiceId) && isValidSalesInvoice(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'sales_lead', 'finance_manager']);
+      allow update: if isValidId(invoiceId) && isValidSalesInvoice(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'sales_lead', 'finance_manager'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['paidAmountRial', 'remainingRial', 'returnAmountRial', 'netTotalRial', 'status', 'updatedAt']);
+      allow delete: if isCeo() && isValidId(invoiceId);
+    }
+
+    // ---------------------------------------------------------
+    // 8. Procurement: Suppliers & Purchase Orders
+    // ---------------------------------------------------------
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && hasRole(['ceo', 'finance_manager', 'procurement_lead', 'raw_warehouse']);
+      allow list: if hasRole(['ceo', 'finance_manager', 'procurement_lead', 'raw_warehouse']);
+      allow create: if isValidId(supplierId) && isValidSupplier(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'procurement_lead', 'finance_manager']);
+      allow update: if isValidId(supplierId) && isValidSupplier(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'procurement_lead', 'finance_manager'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactName', 'phone', 'address', 'category', 'ratingQuality', 'ratingDelivery', 'avgDelayDays', 'balancePayableRial', 'isActive', 'updatedAt']);
+      allow delete: if isCeo() && isValidId(supplierId);
+    }
+
+    match /purchase_orders/{poId} {
+      allow get: if isValidId(poId) && hasRole(['ceo', 'finance_manager', 'procurement_lead', 'raw_warehouse']);
+      allow list: if hasRole(['ceo', 'finance_manager', 'procurement_lead', 'raw_warehouse']);
+      allow create: if isValidId(poId) && isValidPurchaseOrder(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'procurement_lead', 'finance_manager']);
+      allow update: if isValidId(poId) && isValidPurchaseOrder(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && hasRole(['ceo', 'procurement_lead', 'finance_manager', 'raw_warehouse'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedJalaliDate', 'paidAmountRial', 'qualityScore', 'delayDays', 'notes', 'updatedAt']);
+      allow delete: if isCeo() && isValidId(poId);
+    }
+
+    // ---------------------------------------------------------
+    // 9. CONFIDENTIAL: Financial Accounts, Transactions, Cheques, Budgets (CEO & Finance ONLY)
+    // ---------------------------------------------------------
+    match /financial_accounts/{accountId} {
+      allow get: if isValidId(accountId) && isFinanceOrCeo();
+      allow list: if isFinanceOrCeo();
+      allow create: if isValidId(accountId) && isValidFinancialAccount(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && isFinanceOrCeo();
+      allow update: if isValidId(accountId) && isValidFinancialAccount(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isFinanceOrCeo()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'bankName', 'accountNumber', 'balanceRial', 'isActive', 'updatedAt']);
+      allow delete: if isCeo() && isValidId(accountId);
+    }
+
+    match /financial_transactions/{txId} {
+      allow get: if isValidId(txId) && isFinanceOrCeo();
+      allow list: if isFinanceOrCeo();
+      allow create: if isValidId(txId) && isValidFinancialTransaction(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && isFinanceOrCeo();
+      allow update: if false;
+      allow delete: if isCeo() && isValidId(txId) && existing().isTestData == true;
+    }
+
+    match /cheques/{chequeId} {
+      allow get: if isValidId(chequeId) && isFinanceOrCeo();
+      allow list: if isFinanceOrCeo();
+      allow create: if isValidId(chequeId) && isValidCheque(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && isFinanceOrCeo();
+      allow update: if isValidId(chequeId) && isValidCheque(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isCeo() || (existing().status != 'cleared' && existing().status != 'cancelled'))
+        && isFinanceOrCeo()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']);
+      allow delete: if isCeo() && isValidId(chequeId);
+    }
+
+    match /unit_budgets/{budgetId} {
+      allow get: if isValidId(budgetId) && isFinanceOrCeo();
+      allow list: if isFinanceOrCeo();
+      allow create: if isValidId(budgetId) && isValidUnitBudget(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && isFinanceOrCeo();
+      allow update: if isValidId(budgetId) && isValidUnitBudget(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isFinanceOrCeo()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['productionTargetKg', 'salesTargetRial', 'expenseCapRial', 'maxWastePct', 'targetEfficiencyPct', 'collectionsTargetRial', 'maxDowntimeMinutes', 'notes', 'updatedAt']);
+      allow delete: if isCeo() && isValidId(budgetId);
+    }
+
+    // ---------------------------------------------------------
+    // 10. Alerts & Immutable Audit Log
+    // ---------------------------------------------------------
+    match /alerts/{alertId} {
+      allow get: if isValidId(alertId) && isActiveUser();
+      allow list: if isActiveUser();
+      allow create: if isValidId(alertId) && isValidAlert(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && isActiveUser();
+      allow update: if isValidId(alertId) && isValidAlert(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isActiveUser()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isCeo() && isValidId(alertId);
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isFinanceOrCeo();
+      allow list: if isFinanceOrCeo();
+      allow create: if isValidId(logId) && isValidAuditLog(incoming()) && isActiveUser();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Connection validation probe doc (read-only ping)
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+  }
+}

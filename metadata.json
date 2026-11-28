@@ -1,0 +1,6 @@
+{
+  "name": "سیستم مدیریت یکپارچه دارا (DARA IMS)",
+  "description": "سامانه جامع مدیریت یکپارچه کارخانه فرآورده‌های گوشتی دارا شامل داشبورد مدیرعامل، تولید، فرمولاسیون، بهای تمام‌شده، انبار، فروش، سفارشات، خرید، کنترل کیفیت و مالی.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
