@@ -149,7 +149,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
       console.error('Google Sign-In failed:', err);
-      setAuthError('ورود با حساب گوگل ناموفق بود. لطفاً مجدداً تلاش کنید.');
+      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          `دامنه فعلی (${host}) در فهرست دامنه‌های مجاز Firebase Authentication ثبت نشده است. لطفاً این دامنه را در Firebase Console ← Authentication ← Settings ← Authorized domains اضافه کنید.`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError('مرورگر شما پنجره ورود گوگل (Popup) را مسدود کرده است. لطفاً نمایش پنجره بازشو را برای این سایت مجاز کرده و دوباره تلاش کنید.');
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('پنجره انتخاب حساب گوگل پیش از تکمیل ورود بسته شد. لطفاً مجدداً تلاش کنید.');
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('اختلال در ارتباط با سرورهای احراز هویت گوگل. لطفاً اتصال اینترنت (یا فیلترشکن) خود را بررسی کرده و دوباره تلاش کنید.');
+      } else {
+        setAuthError(`ورود با حساب گوگل ناموفق بود${code ? ` (${code})` : ''}. لطفاً مجدداً تلاش کنید.`);
+      }
     }
   };
 
